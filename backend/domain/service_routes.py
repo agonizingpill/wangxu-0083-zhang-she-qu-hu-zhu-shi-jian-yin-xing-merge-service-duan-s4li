@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from core.access import allow
 from core.db import transaction
 from core.jobs import enqueue
-from domain import duration,spans,witness
+from domain import coverage,duration,pauses,spans,witness
 
 router=APIRouter(tags=["Time-bank activities"])
 
@@ -31,6 +31,21 @@ def inspect(code:str,_actor=Depends(allow())):
 def proof(code:str,body:witness.Proof,actor=Depends(allow("operator","admin"))):
     with transaction() as conn:
         return witness.accept(conn,code,body,actor["username"])
+
+
+@router.post("/spans/{code}/pauses",status_code=201)
+def pause(code:str,body:pauses.Pause,actor=Depends(allow("operator","admin"))):
+    with transaction() as conn:
+        return pauses.withhold(conn,code,body,actor["username"])
+
+
+@router.get("/spans/{code}/pauses")
+def pause_list(code:str,_actor=Depends(allow())):
+    with transaction() as conn:
+        span=spans.get(conn,code)
+        return {"span":code,"net_minutes":pauses.net(conn,span),
+                "periods":coverage.render(pauses.periods(conn,span)),
+                "pauses":pauses.list_for(conn,code)}
 
 
 @router.post("/reference-spans",status_code=201)

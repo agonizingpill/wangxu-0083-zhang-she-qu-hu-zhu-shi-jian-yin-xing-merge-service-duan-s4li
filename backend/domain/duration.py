@@ -24,6 +24,20 @@ def register(conn,item):
                         (item.code,item.kind,item.units,item.distance_km,item.actual_minutes)).fetchone()
 
 
+def fit(x,y):
+    return TheilSenRegressor(random_state=66,max_subpopulation=1500,n_jobs=1).fit(x,y)
+
+
+def leave_one_out_limit(x,y):
+    """Nearest-rank 90th percentile of absolute leave-one-out prediction error."""
+    errors=[]
+    for held in range(len(y)):
+        model=fit(np.delete(x,held,axis=0),np.delete(y,held))
+        errors.append(abs(float(model.predict([x[held]])[0])-float(y[held])))
+    rank=max(1,int(np.ceil(.9*len(errors))))
+    return float(np.sort(errors)[rank-1])
+
+
 def estimate(conn, code):
     span=spans.get(conn,code)
     rows=conn.execute("SELECT * FROM reference_spans WHERE kind=%s ORDER BY code",(span["kind"],)).fetchall()
@@ -34,11 +48,14 @@ def estimate(conn, code):
     request=np.array([span["units"],span["distance_km"]])
     if np.linalg.matrix_rank(X-X.mean(axis=0))<2 or np.any(request<X.min(axis=0)) or np.any(request>X.max(axis=0)):
         raise DomainError(409,"Service work units or distance lack in-range independent evidence")
-    model=TheilSenRegressor(random_state=66,max_subpopulation=1500,n_jobs=1).fit(X,y)
+    model=fit(X,y)
     expected=float(model.predict([request])[0])
+    limit=leave_one_out_limit(X,y)
     payload={"expected_minutes":round(expected,3),"support":len(rows),
              "minutes_per_unit":round(float(model.coef_[0]),5),
-             "minutes_per_km":round(float(model.coef_[1]),5)}
+             "minutes_per_km":round(float(model.coef_[1]),5),
+             "loo_error_p90_minutes":round(limit,3),
+             "limit_basis":"absolute leave-one-out prediction error, nearest-rank 90th percentile"}
     digest=sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
     return conn.execute(
         "INSERT INTO duration_estimates(span,expected,corpus_sha256) VALUES(%s,%s,%s) RETURNING *",
